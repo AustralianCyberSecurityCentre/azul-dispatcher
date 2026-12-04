@@ -3,6 +3,7 @@ package restapi
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/AustralianCyberSecurityCentre/azul-dispatcher.git/prom"
@@ -56,43 +57,35 @@ type RestapiLogLine struct {
 // can't get the template path out of the request so must be supplied on startup
 func MetricHandler(tpath string, fn gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		lrw := NewLoggingResponseWriter(c)
-
 		start := time.Now()
 		fn(c)
 		elapsed := time.Since(start).Seconds()
+		status := c.Writer.Status()
 		prom.RestapiTimes.WithLabelValues(c.Request.Method, tpath).Observe(elapsed)
-		prom.RestapiCodes.WithLabelValues(c.Request.Method, tpath, fmt.Sprintf("%v", lrw.statusCode)).Add(1)
+		prom.RestapiCodes.WithLabelValues(c.Request.Method, tpath, strconv.Itoa(status)).Add(1)
 
 		// track restapi access in a log file
 		// encode as json not logfmt to not worry about bad client characters
 		logLineStruct := RestapiLogLine{
-			Time:         start.Format(time.RFC3339),
-			DurationS:    fmt.Sprintf("%.4f", elapsed),
-			Status:       lrw.statusCode,
-			Method:       c.Request.Method,
-			Route:        tpath,
-			Path:         c.Request.URL.Path,
-			Query:        c.Request.URL.RawQuery,
-			Remote:       c.Request.RemoteAddr,
-			Useragent:    c.Request.UserAgent(),
-			ResponseBody: lrw.responseBody,
+			Time:      start.Format(time.RFC3339),
+			DurationS: fmt.Sprintf("%.4f", elapsed),
+			Status:    status,
+			Method:    c.Request.Method,
+			Route:     tpath,
+			Path:      c.Request.URL.Path,
+			Query:     c.Request.URL.RawQuery,
+			Remote:    c.Request.RemoteAddr,
+			Useragent: c.Request.UserAgent(),
 		}
 
 		logline, err := json.Marshal(logLineStruct)
 		if err != nil {
-			log.Warn().Err(err).Str("response", string(logLineStruct.ResponseBody)).Msg("could not marshal restapi log line during metric, dropping body")
-			logLineStruct.ResponseBody = nil
-			logLineStruct.ResponseBodyInvalid = true
-			logline, err = json.Marshal(logLineStruct)
-			if err != nil {
-				log.Error().Err(err).Msg("could not marshal restapi log line during metric, total failure")
-				return
-			}
+			log.Error().Err(err).Msg("could not marshal restapi log line during metric")
+			return
 		}
 
 		// log to file for loki collection - depending on response code
-		if lrw.statusCode < 400 {
+		if status < http.StatusBadRequest {
 			st.ChLogRestapiOk <- logline
 		} else {
 			st.ChLogRestapiErr <- logline
