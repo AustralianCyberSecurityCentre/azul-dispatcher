@@ -25,12 +25,15 @@ const consumerGroupInject = "azul-injector"
 
 // InjectChildEvents collects manual insert messages to inject child events as needed.
 type InjectChildEvents struct {
-	consumer   provider.ConsumerInterface
-	run        bool
-	mux        sync.RWMutex
-	store      fstore.FileStorage
-	inserts    map[string][]*events.InsertEvent
-	sourceKeys []string
+	consumer      provider.ConsumerInterface
+	stopRequested chan struct{}
+	done          chan struct{}
+	startOnce     sync.Once
+	stopOnce      sync.Once
+	mux           sync.RWMutex
+	store         fstore.FileStorage
+	inserts       map[string][]*events.InsertEvent
+	sourceKeys    []string
 }
 
 // NewInjectChildEvents creates a consumer for tracking and inserting messages.
@@ -52,59 +55,83 @@ func NewInjectChildEvents(prov provider.ProviderInterface, s fstore.FileStorage)
 	c, err := prov.CreateConsumer(consumerGroupInject, group(), "earliest", topics.InsertTopic, provider.NewConsumerOptions(pollWait))
 
 	return &InjectChildEvents{
-		consumer:   c,
-		run:        false,
-		store:      s,
-		inserts:    map[string][]*events.InsertEvent{},
-		sourceKeys: keys,
+		consumer:      c,
+		stopRequested: make(chan struct{}),
+		done:          make(chan struct{}),
+		store:         s,
+		inserts:       map[string][]*events.InsertEvent{},
+		sourceKeys:    keys,
 	}, err
 }
 
 // StartRoutine is an event loop for the injector consumer.
 func (p *InjectChildEvents) StartRoutine(wg *sync.WaitGroup) {
-	wg.Add(1)
-	go func() {
-		startupComplete := false
-		loaded := 0
-		bedSet.Logger.Info().Msg("InjectChildEvents starting up")
-		p.run = true
-		for p.run {
-			raw := p.consumer.Poll()
-			if raw == (*sarama_internals.Message)(nil) {
-				if !startupComplete && p.consumer.AreAllPartitionsCaughtUp() {
-					bedSet.Logger.Info().Int("events", loaded).Msg("InjectChildEvents startup complete")
-					startupComplete = true
+	p.startOnce.Do(func() {
+		wg.Add(1)
+		go func() {
+			defer close(p.done)
+			startupComplete := false
+			defer func() {
+				if !startupComplete {
 					wg.Done()
 				}
-				// need to keep receiving any newly published events
-				continue
-			}
+			}()
+			defer func() {
+				p.consumer.Close()
+				bedSet.Logger.Debug().Msg("InjectChildEvents closed")
+			}()
+			loaded := 0
+			bedSet.Logger.Info().Msg("InjectChildEvents starting up")
+			for {
+				select {
+				case <-p.stopRequested:
+					return
+				default:
+				}
+				raw := p.consumer.Poll()
+				if raw == (*sarama_internals.Message)(nil) {
+					if !startupComplete && p.consumer.AreAllPartitionsCaughtUp() {
+						bedSet.Logger.Info().Int("events", loaded).Msg("InjectChildEvents startup complete")
+						startupComplete = true
+						wg.Done()
+					}
+					// need to keep receiving any newly published events
+					continue
+				}
 
-			// unmarshal the insert event using upgrade pipeline
-			inFlight, err := msginflight.NewMsgInFlightFromAvro(raw.Value, events.ModelInsert)
-			if err != nil {
-				bedSet.Logger.Err(err).Str("consumer", "InjectChildEvents").Msg("failed to load manual insert")
-				continue
+				// unmarshal the insert event using upgrade pipeline
+				inFlight, err := msginflight.NewMsgInFlightFromAvro(raw.Value, events.ModelInsert)
+				if err != nil {
+					bedSet.Logger.Err(err).Str("consumer", "InjectChildEvents").Msg("failed to load manual insert")
+					continue
+				}
+				insert, ok := inFlight.GetInsert()
+				if !ok {
+					bedSet.Logger.Err(err).Str("consumer", "InjectChildEvents").Msg("failed to load manual insert (not insert)")
+					continue
+				}
+				err = p.registerInsert(insert.KafkaKey, insert)
+				if err != nil {
+					bedSet.Logger.Err(err).Str("consumer", "InjectChildEvents").Msg("failed to handle manual insert")
+				}
+				loaded += 1
 			}
-			insert, ok := inFlight.GetInsert()
-			if !ok {
-				bedSet.Logger.Err(err).Str("consumer", "InjectChildEvents").Msg("failed to load manual insert (not insert)")
-				continue
-			}
-			err = p.registerInsert(insert.KafkaKey, insert)
-			if err != nil {
-				bedSet.Logger.Err(err).Str("consumer", "InjectChildEvents").Msg("failed to handle manual insert")
-			}
-			loaded += 1
-		}
-		p.consumer.Close()
-		bedSet.Logger.Debug().Msg("InjectChildEvents closed")
-	}()
+		}()
+	})
 }
 
-// Stop causes the injector to stop consuming and exit.
+// Stop waits for the injector to stop consuming and close its consumer.
 func (j *InjectChildEvents) Stop() {
-	j.run = false
+	if j.stopRequested == nil {
+		return
+	}
+	j.stopOnce.Do(func() { close(j.stopRequested) })
+	// Close the consumer here if the event loop has never been started.
+	j.startOnce.Do(func() {
+		j.consumer.Close()
+		close(j.done)
+	})
+	<-j.done
 }
 
 func (p *InjectChildEvents) GetName() string { return "InjectChildEvents" }
