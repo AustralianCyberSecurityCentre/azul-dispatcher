@@ -23,7 +23,10 @@ const consumerGroupReaper = "azul-graveyard"
 type FilterPreviouslyDeleted struct {
 	consumer               provider.ConsumerInterface
 	producer               *producer.Producer
-	run                    bool
+	stopRequested          chan struct{}
+	done                   chan struct{}
+	startOnce              sync.Once
+	stopOnce               sync.Once
 	mux                    sync.RWMutex
 	purgedSourceReferences map[string]events.DeleteEntitySubmission
 	purgedLinks            map[string]events.DeleteEntityLink
@@ -41,7 +44,8 @@ func NewFilterDeleted(prov provider.ProviderInterface, p *producer.Producer) (*F
 	return &FilterPreviouslyDeleted{
 		consumer:               c,
 		producer:               p,
-		run:                    false,
+		stopRequested:          make(chan struct{}),
+		done:                   make(chan struct{}),
 		purgedSourceReferences: map[string]events.DeleteEntitySubmission{},
 		purgedLinks:            map[string]events.DeleteEntityLink{},
 		purgedAuthors:          map[string]events.DeleteEntityAuthor{},
@@ -51,45 +55,67 @@ func NewFilterDeleted(prov provider.ProviderInterface, p *producer.Producer) (*F
 
 // StartRoutine is an event loop for the graveyard consumer.
 func (g *FilterPreviouslyDeleted) StartRoutine(wg *sync.WaitGroup) {
-	wg.Add(1)
-	go func() {
-		startupComplete := false
-		loaded := 0
-		bedSet.Logger.Info().Msg("FilterPreviouslyDeleted starting up")
-		g.run = true
-		for g.run {
-			ev := g.consumer.Poll()
-			if ev == (*sarama_internals.Message)(nil) {
-				if !startupComplete && g.consumer.AreAllPartitionsCaughtUp() {
-					bedSet.Logger.Info().Int("events", loaded).Msg("FilterPreviouslyDeleted startup complete")
-					startupComplete = true
+	g.startOnce.Do(func() {
+		wg.Add(1)
+		go func() {
+			defer close(g.done)
+			startupComplete := false
+			defer func() {
+				if !startupComplete {
 					wg.Done()
 				}
-				// need to keep receiving any newly published events
-				continue
+			}()
+			defer func() {
+				g.consumer.Close()
+				bedSet.Logger.Debug().Msg("FilterPreviouslyDeleted closed")
+			}()
+			loaded := 0
+			bedSet.Logger.Info().Msg("FilterPreviouslyDeleted starting up")
+			for {
+				select {
+				case <-g.stopRequested:
+					return
+				default:
+				}
+				ev := g.consumer.Poll()
+				if ev == (*sarama_internals.Message)(nil) {
+					if !startupComplete && g.consumer.AreAllPartitionsCaughtUp() {
+						bedSet.Logger.Info().Int("events", loaded).Msg("FilterPreviouslyDeleted startup complete")
+						startupComplete = true
+						wg.Done()
+					}
+					// need to keep receiving any newly published events
+					continue
+				}
+				msginflight, err := msginflight.NewMsgInFlightFromAvro(ev.Value, events.ModelDelete)
+				if err != nil {
+					bedSet.Logger.Err(err).Msg("FilterPreviouslyDeleted bad message")
+					continue
+				}
+				delete, ok := msginflight.GetDelete()
+				if !ok {
+					bedSet.Logger.Err(err).Msg("FilterPreviouslyDeleted not a delete")
+					continue
+				}
+				g.registerDelete(delete)
+				loaded += 1
 			}
-			msginflight, err := msginflight.NewMsgInFlightFromAvro(ev.Value, events.ModelDelete)
-			if err != nil {
-				bedSet.Logger.Err(err).Msg("FilterPreviouslyDeleted bad message")
-				continue
-			}
-			delete, ok := msginflight.GetDelete()
-			if !ok {
-				bedSet.Logger.Err(err).Msg("FilterPreviouslyDeleted not a delete")
-				continue
-			}
-			g.registerDelete(delete)
-			loaded += 1
-		}
-		g.consumer.Close()
-		bedSet.Logger.Debug().Msg("FilterPreviouslyDeleted closed")
-
-	}()
+		}()
+	})
 }
 
-// Stop causes the graveyard to stop consuming and exit.
+// Stop waits for the graveyard to stop consuming and close its consumer.
 func (g *FilterPreviouslyDeleted) Stop() {
-	g.run = false
+	if g.stopRequested == nil {
+		return
+	}
+	g.stopOnce.Do(func() { close(g.stopRequested) })
+	// Close the consumer here if the event loop has never been started.
+	g.startOnce.Do(func() {
+		g.consumer.Close()
+		close(g.done)
+	})
+	<-g.done
 }
 
 // judgePurged returns if the message needs to be purged.
