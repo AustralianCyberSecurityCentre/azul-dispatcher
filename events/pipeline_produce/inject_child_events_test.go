@@ -148,7 +148,6 @@ func TestExpand(t *testing.T) {
 		// create directly without New as don't want to set up/mock kafka
 		inj := &InjectChildEvents{
 			consumer:   nil,
-			run:        true,
 			store:      fstore,
 			inserts:    map[string][]*events.InsertEvent{},
 			sourceKeys: []string{"virustotal"},
@@ -209,7 +208,6 @@ func TestChildBinaryCopy(t *testing.T) {
 		// create directly without New as don't want to set up/mock kafka
 		inj := &InjectChildEvents{
 			consumer:   nil,
-			run:        true,
 			store:      fstore,
 			inserts:    map[string][]*events.InsertEvent{},
 			sourceKeys: []string{"other", "azul", "virustotal"},
@@ -259,7 +257,6 @@ func TestChildBinaryCopyFailure(t *testing.T) {
 		// create directly without New as don't want to set up/mock kafka
 		inj := &InjectChildEvents{
 			consumer:   nil,
-			run:        true,
 			store:      fstore,
 			inserts:    map[string][]*events.InsertEvent{},
 			sourceKeys: []string{"virustotal"},
@@ -313,7 +310,6 @@ func TestChildBinaryCopyNoSource(t *testing.T) {
 		// create directly without New as don't want to set up/mock kafka
 		inj := &InjectChildEvents{
 			consumer:   nil,
-			run:        true,
 			store:      fstore,
 			inserts:    map[string][]*events.InsertEvent{},
 			sourceKeys: []string{"virustotal"},
@@ -359,7 +355,6 @@ func TestRemove(t *testing.T) {
 	for _, table := range tables {
 		inj := &InjectChildEvents{
 			consumer:   nil,
-			run:        true,
 			store:      fstore,
 			inserts:    map[string][]*events.InsertEvent{},
 			sourceKeys: []string{"virustotal"},
