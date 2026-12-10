@@ -2,6 +2,8 @@ package manager
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -112,7 +114,7 @@ func TestDeleteOldConsumers(t *testing.T) {
 	// Add new consumer "a"
 	reader, err := newEventReader(cm.prov, "a", &consumer.ConsumeParams{IsTask: true}, time.Now())
 	require.Nil(t, err)
-	reader.last = time.Now().Add(-30 * time.Hour)
+	reader.last.Store(time.Now().Add(-30 * time.Hour).UnixNano())
 	cm.eventReaders["a"] = reader
 
 	// Add new consumer "b"
@@ -123,7 +125,7 @@ func TestDeleteOldConsumers(t *testing.T) {
 	// Add new consumer "c"
 	reader, err = newEventReader(cm.prov, "c", &consumer.ConsumeParams{IsTask: true}, time.Now())
 	require.Nil(t, err)
-	reader.last = time.Now().Add(-25 * time.Hour)
+	reader.last.Store(time.Now().Add(-25 * time.Hour).UnixNano())
 	cm.eventReaders["c"] = reader
 
 	// Delete a as it is too old but not b
@@ -137,4 +139,76 @@ func TestDeleteOldConsumers(t *testing.T) {
 	}
 	require.Equal(t, keys, []string{"b"})
 
+}
+
+// fetchWithNewReaders fetches events for n new plugins at once, so each fetch adds an event reader to the map.
+// Each plugin name is used by a single fetch. It returns a function that waits for the fetches and checks that none failed.
+func fetchWithNewReaders(t *testing.T, cm *ConsumerManager, prefix string, n int, reset bool) func() {
+	t.Helper()
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, err := cm.FetchEventsPassive(&consumer.ConsumeParams{
+				Model:       "binary",
+				Name:        fmt.Sprintf("%s-%d", prefix, i),
+				Version:     "1",
+				RequireLive: true,
+				Count:       1,
+				Deadline:    1,
+				Reset:       reset,
+			})
+			errs <- err
+		}()
+	}
+	return func() {
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			require.NoError(t, err)
+		}
+	}
+}
+
+// runUntilDone calls fn repeatedly until wait returns.
+func runUntilDone(fn func(), wait func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wait()
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+			fn()
+		}
+	}
+}
+
+// The tests below exercise concurrent access to the event reader map. Run them with -race.
+
+func TestCheckAndDeleteOldConsumersDuringFetch(t *testing.T) {
+	cm := setupConsumerManager(t)
+	wait := fetchWithNewReaders(t, cm, "plugin", 20, false)
+	runUntilDone(cm.CheckAndDeleteOldConsumers, wait)
+	// All readers were used just now, so none of them is old enough to delete.
+	require.Len(t, cm.eventReaders, 20)
+}
+
+func TestResetDuringFetch(t *testing.T) {
+	cm := setupConsumerManager(t)
+	waitNew := fetchWithNewReaders(t, cm, "new", 20, false)
+	waitReset := fetchWithNewReaders(t, cm, "reset", 20, true)
+	waitNew()
+	waitReset()
+}
+
+func TestStopDuringFetch(t *testing.T) {
+	cm := setupConsumerManager(t)
+	wait := fetchWithNewReaders(t, cm, "plugin", 20, false)
+	runUntilDone(cm.Stop, wait)
 }

@@ -22,7 +22,10 @@ var deleteAllPluginsLock sync.Mutex
 
 // ConsumerManager represents all Kafka interaction objects and supporting properties
 type ConsumerManager struct {
-	prov                   provider.ProviderInterface
+	prov provider.ProviderInterface
+	// eventReaders is changed with consumersKeyCreateLock held for writing to add a reader,
+	// or with consumersDeleteLock held for writing to remove readers.
+	// Read it with both locks held for reading; see readEventReaders.
 	eventReaders           map[string]*eventReader
 	consumersKeyCreateLock sync.RWMutex
 	consumersDeleteLock    sync.RWMutex
@@ -177,15 +180,27 @@ func (m *ConsumerManager) StartPeriodicCheckAndDeleteOldConsumers(ctx context.Co
 	}(ctx)
 }
 
+// readEventReaders calls fn for each event reader while no reader can be added or removed.
+// Fetches that are already running continue, since they also hold the delete lock for reading.
+func (m *ConsumerManager) readEventReaders(fn func(name string, reader *eventReader)) {
+	m.consumersDeleteLock.RLock()
+	defer m.consumersDeleteLock.RUnlock()
+	m.consumersKeyCreateLock.RLock()
+	defer m.consumersKeyCreateLock.RUnlock()
+	for name, reader := range m.eventReaders {
+		fn(name, reader)
+	}
+}
+
 // Check for old consumers that haven't consumed any events in 24 hours and drop those consumer groups.
 func (m *ConsumerManager) CheckAndDeleteOldConsumers() {
 	oldReaders := map[string]*eventReader{}
 	// Find all the old consumers
-	for name, eventReader := range m.eventReaders {
-		if time.Since(eventReader.last) > time.Duration(st.Events.OldConsumerGroupDroppedMinutes)*time.Minute {
+	m.readEventReaders(func(name string, eventReader *eventReader) {
+		if eventReader.idleFor() > time.Duration(st.Events.OldConsumerGroupDroppedMinutes)*time.Minute {
 			oldReaders[name] = eventReader
 		}
-	}
+	})
 	// Don't lock consumers for deletion if there is nothing to do.
 	if len(oldReaders) == 0 {
 		return
@@ -206,15 +221,15 @@ func (m *ConsumerManager) removeEventReader(p *consumer.ConsumeParams) error {
 	var err error
 	pluginKey := p.GenerateKafkaPluginKey()
 
+	// Delete our local event reader and reset ConsumerGroup offsets on the remote
+	m.consumersDeleteLock.Lock()
+	defer m.consumersDeleteLock.Unlock()
+
 	oldReader, ok := m.eventReaders[pluginKey]
 	if !ok {
 		bedSet.Logger.Warn().Str("consumer", pluginKey).Msg("Consumer not found, unable to delete.")
 		return err
 	}
-
-	// Delete our local event reader and reset ConsumerGroup offsets on the remote
-	m.consumersDeleteLock.Lock()
-	defer m.consumersDeleteLock.Unlock()
 
 	oldReader.Stop()
 	for _, sub := range oldReader.subscriptions {
@@ -252,9 +267,11 @@ func (m *ConsumerManager) DeleteAllPluginEventReaders() {
 	m.eventReaders = survivingReaders
 }
 
+// Stop closes the Kafka consumers of all event readers.
+// It does not wait for fetches that are still running.
 func (m *ConsumerManager) Stop() {
-	for i := range m.eventReaders {
-		bedSet.Logger.Info().Str("consumer", i).Msg("closing consumer")
-		m.eventReaders[i].Stop()
-	}
+	m.readEventReaders(func(name string, reader *eventReader) {
+		bedSet.Logger.Info().Str("consumer", name).Msg("closing consumer")
+		reader.Stop()
+	})
 }
