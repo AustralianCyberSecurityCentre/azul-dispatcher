@@ -3,6 +3,7 @@ package manager
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/AustralianCyberSecurityCentre/azul-bedrock/v13/gosrc/events"
@@ -25,9 +26,11 @@ type eventReader struct {
 	pluginKey         string
 	model             events.Model
 	subscriptions     []subscription
-	last              time.Time
-	pollWait          time.Duration
-	channels          []chan *sarama_internals.Message
+	// last is when the reader was last used, in Unix nanoseconds.
+	// It is atomic because the periodic cleanup reads it while fetches update it.
+	last     atomic.Int64
+	pollWait time.Duration
+	channels []chan *sarama_internals.Message
 }
 
 // newEventReader creates a new event reader.
@@ -67,9 +70,19 @@ func newEventReader(prov provider.ProviderInterface, pluginKey string, p *consum
 		c.channels[i] = sub.consumer.Chan()
 	}
 
-	c.last = time.Now()
+	c.markUsed()
 	bedSet.Logger.Info().Str("plugin", pluginKey).Str("subscriptions", strings.Join(subNames, ",")).Msg("plugin event reader created")
 	return &c, nil
+}
+
+// markUsed records that the reader was used now.
+func (c *eventReader) markUsed() {
+	c.last.Store(time.Now().UnixNano())
+}
+
+// idleFor returns how long ago the reader was last used.
+func (c *eventReader) idleFor() time.Duration {
+	return time.Since(time.Unix(0, c.last.Load()))
 }
 
 func (c *eventReader) checkReady() ([]string, []string) {
@@ -122,7 +135,7 @@ func (c *eventReader) getMessage() *sarama_internals.Message {
 // Pull will retrieve latest events from Kafka topics for a specific consumer,
 // by priority, applying any supplied message filters.
 func (c *eventReader) pull(pipe *pipeline.ConsumePipeline, p *consumer.ConsumeParams) ([]*msginflight.MsgInFlight, *models.EventResponseInfo) {
-	c.last = time.Now()
+	c.markUsed()
 	evs := make([]*msginflight.MsgInFlight, 0, p.Count)
 	originTopics := map[string]int{}
 	info := models.EventResponseInfo{
