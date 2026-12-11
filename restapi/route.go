@@ -96,6 +96,10 @@ func NewDispatcher(prov provider.ProviderInterface, kvprov *kvprovider.KVMulti, 
 	// prometheus metrics endpoint
 	router.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
+	// Report dispatcher status, including active restore operations.
+	lpath = "/status"
+	router.GET(lpath, MetricHandler(lpath, GetStatus(kvprov)))
+
 	return &Dispatcher{router, event, stream}
 }
 
