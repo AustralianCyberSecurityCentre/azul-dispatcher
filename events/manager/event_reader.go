@@ -20,17 +20,18 @@ import (
 
 const MAX_SUBSCRIPTIONS = 3
 
-// eventReader represets a collection of Kafka consumer subscriptions for a plugin
+// eventReader represets a collection of Kafka consumer subscriptions for a plugin.
+//
+// last is when the reader was last used, in Unix nanoseconds.
+// It is atomic because the periodic cleanup reads it while fetches update it.
 type eventReader struct {
 	FetchEventsParams *consumer.ConsumeParams
 	pluginKey         string
 	model             events.Model
 	subscriptions     []subscription
-	// last is when the reader was last used, in Unix nanoseconds.
-	// It is atomic because the periodic cleanup reads it while fetches update it.
-	last     atomic.Int64
-	pollWait time.Duration
-	channels []chan *sarama_internals.Message
+	last              atomic.Int64
+	pollWait          time.Duration
+	channels          []chan *sarama_internals.Message
 }
 
 // newEventReader creates a new event reader.

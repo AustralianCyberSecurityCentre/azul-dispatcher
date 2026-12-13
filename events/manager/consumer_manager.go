@@ -20,12 +20,13 @@ import (
 var LastDeleteRequestTime time.Time
 var deleteAllPluginsLock sync.Mutex
 
-// ConsumerManager represents all Kafka interaction objects and supporting properties
+// ConsumerManager represents all Kafka interaction objects and supporting properties.
+//
+// eventReaders is changed with consumersKeyCreateLock held for writing to add a reader,
+// or with consumersDeleteLock held for writing to remove readers.
+// Read it with both locks held for reading; see readEventReaders.
 type ConsumerManager struct {
-	prov provider.ProviderInterface
-	// eventReaders is changed with consumersKeyCreateLock held for writing to add a reader,
-	// or with consumersDeleteLock held for writing to remove readers.
-	// Read it with both locks held for reading; see readEventReaders.
+	prov                   provider.ProviderInterface
 	eventReaders           map[string]*eventReader
 	consumersKeyCreateLock sync.RWMutex
 	consumersDeleteLock    sync.RWMutex
