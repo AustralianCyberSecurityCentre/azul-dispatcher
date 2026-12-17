@@ -12,6 +12,7 @@ import (
 	"github.com/AustralianCyberSecurityCentre/azul-dispatcher.git/events/pipeline"
 	"github.com/AustralianCyberSecurityCentre/azul-dispatcher.git/events/provider"
 	"github.com/AustralianCyberSecurityCentre/azul-dispatcher.git/kvprovider"
+	st "github.com/AustralianCyberSecurityCentre/azul-dispatcher.git/settings"
 	"github.com/stretchr/testify/require"
 )
 
@@ -211,4 +212,65 @@ func TestStopDuringFetch(t *testing.T) {
 	cm := setupConsumerManager(t)
 	wait := fetchWithNewReaders(t, cm, "plugin", 20, false)
 	runUntilDone(cm.Stop, wait)
+}
+
+// waitForPendingWriter waits until a goroutine is blocked waiting for the delete lock for writing.
+func waitForPendingWriter(t *testing.T, cm *ConsumerManager) {
+	deadline := time.Now().Add(5 * time.Second)
+	for cm.consumersDeleteLock.TryRLock() {
+		cm.consumersDeleteLock.RUnlock()
+		if time.Now().After(deadline) {
+			t.Fatal("no goroutine started waiting for the delete lock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A fetch already holding the delete lock can use a reader after the old reader scan has picked it,
+// so the cleanup must check again once it holds the lock.
+func TestCheckAndDeleteOldConsumersKeepsReaderUsedAfterScan(t *testing.T) {
+	cm := setupConsumerManager(t)
+	reader, err := newEventReader(cm.prov, "a", &consumer.ConsumeParams{IsTask: true}, time.Now())
+	require.Nil(t, err)
+	reader.last.Store(time.Now().Add(-30 * time.Hour).UnixNano())
+	cm.eventReaders["a"] = reader
+
+	// Act as a fetch in progress, which holds the delete lock for reading.
+	cm.consumersDeleteLock.RLock()
+	done := make(chan struct{})
+	go func() {
+		cm.CheckAndDeleteOldConsumers()
+		close(done)
+	}()
+	// The scan has found the idle reader and the cleanup now waits for the fetch to finish.
+	waitForPendingWriter(t, cm)
+	// The fetch uses the reader, as pull does.
+	reader.markUsed()
+	cm.consumersDeleteLock.RUnlock()
+	<-done
+
+	require.Same(t, reader, cm.eventReaders["a"], "reader used after the scan was deleted")
+}
+
+// A reader found by the scan may have been replaced, e.g. by a reset, before the delete lock is held.
+// The replacement must stay in the map, otherwise it keeps running without being tracked.
+func TestDeleteOldReadersSkipsReplacedReader(t *testing.T) {
+	cm := setupConsumerManager(t)
+	maxIdle := time.Duration(st.Events.OldConsumerGroupDroppedMinutes) * time.Minute
+	oldReader, err := newEventReader(cm.prov, "a", &consumer.ConsumeParams{IsTask: true}, time.Now())
+	require.Nil(t, err)
+	oldReader.last.Store(time.Now().Add(-30 * time.Hour).UnixNano())
+	newReader, err := newEventReader(cm.prov, "a", &consumer.ConsumeParams{IsTask: true}, time.Now())
+	require.Nil(t, err)
+	cm.eventReaders["a"] = newReader
+
+	// "b" was found by the scan but removed before the delete lock was held.
+	goneReader, err := newEventReader(cm.prov, "b", &consumer.ConsumeParams{IsTask: true}, time.Now())
+	require.Nil(t, err)
+	goneReader.last.Store(time.Now().Add(-30 * time.Hour).UnixNano())
+
+	cm.deleteOldReaders(map[string]*eventReader{"a": oldReader, "b": goneReader}, maxIdle)
+
+	require.Same(t, newReader, cm.eventReaders["a"], "replacement reader was removed")
+	require.NotContains(t, cm.eventReaders, "b")
 }
