@@ -5,6 +5,7 @@ import (
 
 	"github.com/AustralianCyberSecurityCentre/azul-dispatcher.git/events/pauser"
 	"github.com/AustralianCyberSecurityCentre/azul-dispatcher.git/kvprovider"
+	"github.com/AustralianCyberSecurityCentre/azul-dispatcher.git/restapi/restapi_handlers"
 	"github.com/gin-gonic/gin"
 )
 
@@ -26,9 +27,7 @@ func GetStatus(kvprov *kvprovider.KVMulti) gin.HandlerFunc {
 		)
 
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"error": "Failed to retrieve dispatcher status",
-			})
+			restapi_handlers.JSONError(c, http.StatusInternalServerError, "Failed to retrieve dispatcher status", err)
 			return
 		}
 
