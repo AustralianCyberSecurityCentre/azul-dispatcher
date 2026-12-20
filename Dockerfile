@@ -2,12 +2,12 @@
 # and a workspace (GOPATH) configured at /go.
 ARG REGISTRY="dhi.io"
 ARG BUILD_IMAGE='golang'
-ARG BUILD_TAG='1.27-debian13-dev@sha256:c9ae7915089b82dac4ddd46c0ae0714987c33d493efbee4b5d58af2a77d06a93'
+ARG BUILD_TAG='1.27-debian13-dev@sha256:029e19f40e4dfe2731023bb826c1d9a7a96bf057f0f10b7576590993aafec808'
 ARG BASE_IMAGE=static
 ARG BASE_TAG=20250419@sha256:a8b4393a4c9022a9cd165ccb713bb5bb9cd6c847e5e93015c9b37c82cd6ef83c
 
 ARG PYTHON_BUILD_IMAGE='python'
-ARG PYTHON_BUILD_TAG='3.12-debian-dev@sha256:915573faa468fd2bcaf2d4802ec59cd2dfe7ce1551a3e8d2b8579565b7c8ccc3'
+ARG PYTHON_BUILD_TAG='3.12-debian-dev@sha256:811d7145b422e80ea7c4697dfbf7724c50f3e2e405c4f6d0ef4e5b473e8b47bf'
 
 # Note if this is bumped for faster builds ensure the build agent has the same version of yara.
 ARG YARA_X_VERSION_TAG="1.22.0"
