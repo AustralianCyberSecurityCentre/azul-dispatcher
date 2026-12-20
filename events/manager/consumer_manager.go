@@ -195,10 +195,11 @@ func (m *ConsumerManager) readEventReaders(fn func(name string, reader *eventRea
 
 // Check for old consumers that haven't consumed any events in 24 hours and drop those consumer groups.
 func (m *ConsumerManager) CheckAndDeleteOldConsumers() {
+	maxIdle := time.Duration(st.Events.OldConsumerGroupDroppedMinutes) * time.Minute
 	oldReaders := map[string]*eventReader{}
 	// Find all the old consumers
 	m.readEventReaders(func(name string, eventReader *eventReader) {
-		if eventReader.idleFor() > time.Duration(st.Events.OldConsumerGroupDroppedMinutes)*time.Minute {
+		if eventReader.idleFor() > maxIdle {
 			oldReaders[name] = eventReader
 		}
 	})
@@ -206,11 +207,19 @@ func (m *ConsumerManager) CheckAndDeleteOldConsumers() {
 	if len(oldReaders) == 0 {
 		return
 	}
+	m.deleteOldReaders(oldReaders, maxIdle)
+}
 
+// deleteOldReaders stops and removes the given readers that are still in the map and still idle.
+// The map can change after the readers were found and before the delete lock is held: a fetch
+// can use a reader, or a reset can replace it with a new one, which must keep running.
+func (m *ConsumerManager) deleteOldReaders(oldReaders map[string]*eventReader, maxIdle time.Duration) {
 	m.consumersDeleteLock.Lock()
 	defer m.consumersDeleteLock.Unlock()
-	// Delete all the old consumers
 	for name, eventReader := range oldReaders {
+		if m.eventReaders[name] != eventReader || eventReader.idleFor() <= maxIdle {
+			continue
+		}
 		eventReader.Stop()
 		delete(m.eventReaders, name)
 		bedSet.Logger.Warn().Str("consumer", name).Msg("Closing un-used consumer that hasn't been used in a long time.")
