@@ -20,7 +20,7 @@ require (
 	github.com/gin-contrib/pprof v1.5.9
 	github.com/gin-gonic/gin v1.12.0
 	github.com/glaslos/tlsh v0.4.0
-	github.com/go-viper/mapstructure/v2 v2.5.0
+	github.com/go-viper/mapstructure/v2 v2.6.0
 	github.com/goccy/go-json v0.12.0
 	github.com/golang/mock v1.6.0
 	github.com/prometheus/client_golang v1.25.0
